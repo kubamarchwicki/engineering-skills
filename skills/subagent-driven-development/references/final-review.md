@@ -3,14 +3,22 @@
 Part of subagent-driven-development. Every task in the plan is
 complete.
 
-After all tasks are complete, the controller MUST read and follow
+Read the plan's closing sections before starting final review. Run every
+verification check they require and compare its output with the expected
+result. These checks can fall outside the last task brief. Route failures
+through the existing repair workflow. Skip notes about writing or handing off
+the plan.
+
+The controller MUST then read and follow
 [the final-review gates](../../verification-before-completion/FINAL-REVIEWS.md)
 from the fixed Execution base. Complete test-audit and both Thermos reviews,
 record their scope, reviewed state, findings, dispositions, proof, and limits
 in the plan, and route blocking findings through the existing repair workflow.
 Proceed only when tasks and all three gates are satisfied.
 
-Then generate a package from the fixed Execution base including audit repairs.
+From the worktree under review, run this skill's `scripts/review-package`
+by its absolute path with Bash. Pass the plan file, the fixed Execution base,
+and `HEAD` so the package includes audit repairs.
 The controller MUST call the Skill tool with "code-review" (or read and
 follow its SKILL.md if the harness has no Skill tool), supplying that fixed
 revision and the whole-branch review package. Run its Standards and Spec
@@ -24,7 +32,9 @@ evidence quality, and scope and standards.
 
 If findings remain, follow [fix-loop.md](fix-loop.md): dispatch ONE fix subagent with
 the complete findings list and run exactly one scoped re-review of that wave
-using FIX_BASE. Apply the breaker dispositions to residual findings. There is
+using FIX_BASE. Generate that package from the same worktree with the helper's
+absolute path, passing the plan file, FIX_BASE, and `HEAD`.
+Apply the breaker dispositions to residual findings. There is
 no second fix wave; real blocking findings mean incomplete work. Report
 unresolved work and consequential decisions to your human partner.
 
@@ -43,6 +53,10 @@ Before scratch cleanup, maintain this section in the plan:
 - Thermos reviews: [each pass, scope, reviewed state, findings/dispositions, evidence, limits]
 - Review conclusions: [four concerns, evidence, unresolved/deferred findings]
 ```
+
+Copy every ledger ruling into the execution record in decision order, including
+what it costs if wrong, and every `minor (deferred)` entry. Include both lists
+in the final handoff under “Rulings I made” and “Deferred minors”.
 
 Preserve relevant output or sufficient inspectable summaries; links to
 soon-deleted scratch are insufficient. Preserve additional logs where the

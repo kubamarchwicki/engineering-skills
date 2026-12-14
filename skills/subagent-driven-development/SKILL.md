@@ -54,12 +54,15 @@ diff complexity and risk; small scoped fix reviews take a cheap-to-mid tier.
 Rounds 4–5 use at least one tier above the stuck implementer. The final
 whole-branch review uses the most capable available model, not the session default.
 
-**Review packages:** from this skill's directory, run
-`bash scripts/review-package PLAN_FILE BASE HEAD` and pass the unique printed
+Run the helpers from the worktree where you're executing the plan. Replace
+`<skill-dir>` in the commands below with this skill's absolute directory.
+
+**Review packages:** run
+`bash "<skill-dir>/scripts/review-package" PLAN_FILE BASE HEAD` and pass the unique printed
 path to the reviewer. BASE is the recorded pre-dispatch commit for a task,
 FIX_BASE is the head the preceding review saw for a fix, and EXECUTION_BASE is
 the fixed execution baseline for final review. Never use `HEAD~1`: tasks may
-have multiple commits. Without bash, redirect the range's `git log --oneline`,
+have multiple commits. Without bash, redirect the range's `git log --format=medium`,
 `git diff --stat`, and `git diff -U10` into one unique file. Keep package output
 out of controller context; never dispatch a reviewer without a diff file.
 
@@ -73,12 +76,11 @@ waits.
 
 ### 1. Set up and assess readiness
 
-If the user chose isolation, use `using-git-worktrees` to create a worktree or verify the existing one. Otherwise work on the current branch.
-Never start implementation on a main/master branch without your human
-partner's explicit consent.
+Before your first edit or implementer dispatch, follow the
+[branch guard](references/branch-guard.md) in the checkout chosen for this plan.
 
 Track progress in a ledger, not only todos. Run this skill's
-`bash scripts/sdd-workspace PLAN_FILE` at start; its printed git-ignored
+`bash "<skill-dir>/scripts/sdd-workspace" PLAN_FILE` at start; its printed git-ignored
 `<repo-root>/.superpowers/sdd/` directory owns this plan's ledger, briefs,
 reports, and packages. Another plan's workspace is never yours to read or write.
 
@@ -126,7 +128,7 @@ Record BASE (`git rev-parse HEAD`) before dispatching — the review package
 and fix-round diffs need it.
 
 - **Task brief:** before dispatching an implementer, run this skill's
-  `bash scripts/task-brief PLAN_FILE N` — it extracts the task's full text to a
+  `bash "<skill-dir>/scripts/task-brief" PLAN_FILE N` — it extracts the task's full text to a
   uniquely named file and prints the path. Require exit 0 and semantic readiness;
   never reuse cached output after failed extraction. Compose the dispatch so the
   brief stays the single source of

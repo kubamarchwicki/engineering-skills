@@ -1,33 +1,79 @@
 #!/usr/bin/env bash
-# Extract one task's full text from an implementation plan into a file the
-# implementer reads in one call, so the task text never has to be pasted
-# through the controller's context.
+# Extract one task's full text from the current plan. The controller supplies
+# applicable Global Constraints separately and assesses legacy tasks without Status.
 #
-# Usage: task-brief PLAN_FILE TASK_NUMBER [OUTFILE]
+# Usage: task-brief [-C DIR] PLAN_FILE TASK_NUMBER [OUTFILE]
 # Default OUTFILE: <repo-root>/.superpowers/sdd/<plan-basename>/task-<N>-brief.md
 # (per plan and per worktree; concurrent runs of the SAME plan in the same
-# working tree share it).
+# working tree share it). -C DIR runs as if started in DIR, as in sdd-workspace.
 set -euo pipefail
 
+here=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" = "-C" ]; then
+  [ -d "${2:-}" ] || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
+  cd "$2"
+  shift 2
+fi
+
 if [ $# -lt 2 ] || [ $# -gt 3 ]; then
-  echo "usage: task-brief PLAN_FILE TASK_NUMBER [OUTFILE]" >&2
+  echo "usage: task-brief [-C DIR] PLAN_FILE TASK_NUMBER [OUTFILE]" >&2
   exit 2
 fi
 
 plan=$1
 n=$2
 [ -f "$plan" ] || { echo "no such plan file: $plan" >&2; exit 2; }
+if [[ ! $n =~ ^[A-Za-z0-9]+([.][A-Za-z0-9]+)*$ || $n != *[0-9]* ]]; then
+  echo "invalid task ID: $n" >&2
+  exit 2
+fi
 
-case "$n" in
-  ''|*[!0-9]*) echo "invalid task number: $n" >&2; exit 2 ;;
-esac
+tmpout=""
+cleanup_tmpout() {
+  if [ -n "$tmpout" ]; then
+    rm -f -- "$tmpout"
+  fi
+}
+trap cleanup_tmpout EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+stage_tmpout() {
+  local target=$1 out_dir=""
+  if [ -d "$target" ]; then
+    echo "task-brief: output path is a directory: $target" >&2
+    exit 2
+  fi
+  if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
+    echo "task-brief: output path is a symlink or special file: $target" >&2
+    exit 2
+  fi
+  out_dir=$(dirname -- "$target")
+  case "$out_dir" in
+    -*) out_dir="./$out_dir" ;;
+  esac
+  if [ ! -d "$out_dir" ]; then
+    echo "task-brief: output directory does not exist: $out_dir" >&2
+    exit 2
+  fi
+  tmpout=$(mktemp "${out_dir%/}/.task-brief.XXXXXX")
+}
+
+commit_tmpout() {
+  local target=$1 mask mode
+  mask=$(umask)
+  mode=$(printf '%04o' "$(( 0666 & ~(8#$mask) ))")
+  chmod "$mode" "$tmpout"
+  mv -f -- "$tmpout" "$target"
+  tmpout=""
+}
 
 if [ $# -eq 3 ]; then
   out=$3
 else
   # Invoke via bash rather than direct exec: some extractors (Python zipfile)
   # strip Unix exec bits when unpacking marketplace packages (#2040).
-  dir=$("${BASH:-bash}" "$(cd "$(dirname "$0")" && pwd)/sdd-workspace" "$plan")
+  dir=$("${BASH:-bash}" "$here/sdd-workspace" "$plan")
   out="$dir/task-${n}-brief.md"
 fi
 
@@ -36,58 +82,193 @@ if [ "$plan" -ef "$out" ]; then
   exit 2
 fi
 
-tmp=$(mktemp "${out}.tmp.XXXXXX")
-trap 'rm -f "$tmp"' EXIT
+# A task heading is `Task` followed by an ID: letters and digits, optionally
+# dot-separated, containing at least one digit (3, 6b, A1, 2.1). The digit
+# keeps headings like "## Task Overview" or "#### Task notes" from becoming
+# task boundaries. The ID is compared to TASK_NUMBER as a whole string, so
+# Task 6 never matches Task 6b, Task 1 never matches Task 1.1, and
+# TASK_NUMBER never reaches awk as a regex (#2459). A deeper Task heading
+# whose ID extends the requested one with a letter or dot is a sub-task and
+# stays in its brief (### Task 7 keeps #### Task 7a), as it always has.
+# Depth alone is not enough: plans drift from "## Task 1" to "### Task 2".
+#
+# The word stays the English literal "Task", whatever language the rest of
+# the plan is in. A plan with no Task headings at all usually translated it
+# ("## Tarea 1"), so list the headings shaped like tasks before the
+# not-found error instead of implying the plan has no task 1 (#2496).
+#
+# A fence that never closes hides every Task heading after it (#2436). When
+# it hides one while the requested task is being captured, that task's end
+# can't be found and the brief would run on through every later task: refuse
+# (exit 4) rather than hand an implementer several tasks as its requirements.
+# When it hides the requested heading itself, say so before the not-found
+# error. A stray fence that hides no Task heading (real plans end with a lone
+# ``` line) leaves the brief complete, so brief it with a warning.
+#
+# Two-pass scan (#2406, #2493): Pass 1 finds the last non-fenced valid Task
+# heading; Pass 2 extracts the requested task, checks its readiness metadata,
+# and bounds only the final task at non-fenced non-Task
+# headings of equal or shallower depth.
+# The plan path goes through ENVIRON, not -v, which would mangle the
+# backslashes of a Windows path.
+stage_tmpout "$out"
 
-if awk -v n="$n" '
-  {
-    line = $0
-    sub(/^[ \t]*/, "", line)
-    mark = substr(line, 1, 1)
-    len = 0
-    if (mark == "\140" || mark == "~") {
-      while (substr(line, len + 1, 1) == mark) len++
-    }
-    if (fence_len) {
-      if (intask) print
-      if (mark == fence_mark && len >= fence_len &&
-          substr(line, len + 1) ~ /^[ \t]*$/) fence_len = 0
-      next
-    }
-    if (len >= 3) {
-      fence_mark = mark
-      fence_len = len
-      if (intask) print
-      next
-    }
-    if ($0 ~ /^#+[ \t]+Task[ \t]+[0-9]+/) {
-      intask = ($0 ~ ("^#+[ \t]+Task[ \t]+" n "([^0-9]|$)"))
-      if (intask) found++
-    }
-    if (intask) {
-      print
-      if ($0 ~ /^[ \t]*\*\*Status/) {
-        statuses++
-        if ($0 !~ /^\*\*Status:\*\*[ \t]+Ready[ \t]*$/) invalid = 1
+rc=0
+TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
+  function stderr(msg) {
+    print msg | "cat >&2"
+  }
+
+  function fence_step(line, f, line_no,    lead, rest, flen, info) {
+    match(line, /^ */)
+    lead = RLENGTH
+    if (!f["in"]) {
+      if (lead <= 3) {
+        rest = substr(line, lead + 1)
+        if (match(rest, /^```+/)) {
+          flen = RLENGTH
+          info = substr(rest, flen + 1)
+          if (index(info, "`") == 0) {
+            f["in"] = 1
+            f["ch"] = "`"
+            f["len"] = flen
+            f["line"] = line_no
+            f["hidden"] = 0
+          }
+        } else if (match(rest, /^~~~+/)) {
+          flen = RLENGTH
+          f["in"] = 1
+          f["ch"] = "~"
+          f["len"] = flen
+          f["line"] = line_no
+          f["hidden"] = 0
+        }
+      }
+    } else if (lead <= 3) {
+      rest = substr(line, lead + 1)
+      if (f["ch"] == "`" && rest ~ /^```+[ \t]*$/) {
+        match(rest, /^```+/)
+        if (RLENGTH >= f["len"]) f["in"] = 0
+      } else if (f["ch"] == "~" && rest ~ /^~~~+[ \t]*$/) {
+        match(rest, /^~~~+/)
+        if (RLENGTH >= f["len"]) f["in"] = 0
       }
     }
-  }
-  END {
-    if (!found) {
-      print "task " n " not found" > "/dev/stderr"
-      exit 3
+    if (f["in"] && line ~ /^#+[ \t]+Task[ \t]/) {
+      f["hidden"] = 1
     }
-    if (found != 1 || statuses > 1 || invalid) {
-      print "task " n " has provisional or invalid readiness metadata" > "/dev/stderr"
+  }
+
+  function task_heading_id(line,    id) {
+    if (line !~ /^#+[ \t]+Task[ \t]/) return ""
+    id = line
+    sub(/^#+[ \t]+Task[ \t]+/, "", id)
+    if (match(id, /^[A-Za-z0-9]+(\.[A-Za-z0-9]+)*/) && substr(id, 1, RLENGTH) ~ /[0-9]/) {
+      return substr(id, 1, RLENGTH)
+    }
+    return ""
+  }
+
+  BEGIN {
+    f1["in"] = 0
+    f2["in"] = 0
+    f2["hidden"] = 0
+    f2["line"] = 0
+  }
+
+  # Pass 1: record line number of the last non-fenced valid Task heading.
+  NR == FNR {
+    sub(/\r$/, "")
+    fence_step($0, f1, FNR)
+    if (!f1["in"] && task_heading_id($0) != "") {
+      last_task_line = FNR
+    }
+    next
+  }
+
+  # Pass 2: extract requested task, check readiness, bound final task.
+  {
+    sub(/\r$/, "")
+    fence_step($0, f2, FNR)
+
+    if (!f2["in"]) {
+      tid = task_heading_id($0)
+      if (tid != "") {
+        tasks++
+        status_count = 0
+        match($0, /^#+/)
+        hlevel = RLENGTH
+        subtask = intask && hlevel > level && substr(tid, 1, length(n)) == n \
+          && substr(tid, length(n) + 1, 1) ~ /[A-Za-z.]/
+        if (!subtask) {
+          intask = (tid == n)
+          level = hlevel
+          if (intask) {
+            matching_headings++
+            task_start_line = FNR
+          }
+        }
+      } else {
+        if ($0 ~ /^#+[ \t]+[^ \t]+[ \t]+[A-Za-z0-9.]*[0-9]/ && shaped < 5) {
+          shaped_heading[++shaped] = $0
+        }
+        if (intask && (task_start_line == last_task_line || FNR > last_task_line) && $0 ~ /^#+[ \t]+[^ \t]/) {
+          match($0, /^#+/)
+          if (RLENGTH <= level) {
+            stderr("task-brief: Task " n " is the plan'\''s last task; its brief ends before the plan-level heading \"" $0 "\", and the plan from that heading on is in no brief")
+            intask = 0
+            stopped_at_footer = 1
+          }
+        }
+      }
+    }
+
+    if (intask) {
+      if (!f2["in"] && $0 ~ /^[ \t]*\*\*Status/) {
+        status_count++
+        if (status_count > 1 || $0 !~ /^\*\*Status:\*\*[ \t]+Ready[ \t]*$/) invalid_status = 1
+      }
+      print
+      found = 1
+    }
+  }
+
+  END {
+    where = "the code fence opened at line " f2["line"] " of " ENVIRON["TASK_BRIEF_PLAN"] " never closes"
+    if (f2["in"] && f2["hidden"] && (intask || stopped_at_footer || !found)) {
+      stderr("task-brief: " where ", so no Task heading after it can be seen; close that fence in the plan and rerun")
+      if (intask || stopped_at_footer) {
+        close("cat >&2")
+        exit 4
+      }
+    } else if (f2["in"] && intask) {
+      stderr("task-brief: warning: " where "; it hides no Task heading, so this brief is complete")
+    }
+    # An open fence that hid Task headings already explains why none were
+    # seen; the English-word hint would contradict it.
+    if (!tasks && shaped && !(f2["in"] && f2["hidden"])) {
+      stderr("task-brief: no task headings found. Task headings must use the English word \"Task\" (\"### Task 1: ...\"), even when the rest of the plan is in another language. Headings shaped like tasks:")
+      for (i = 1; i <= shaped; i++) stderr("  " shaped_heading[i])
+    }
+    if (matching_headings > 1 || invalid_status) {
+      stderr("task " n " has duplicate headings or provisional or invalid readiness metadata")
+      close("cat >&2")
       exit 4
     }
-    # Legacy tasks without Status remain supported; the controller assesses readiness.
   }
-' "$plan" > "$tmp"; then
-  mv "$tmp" "$out"
-else
-  rc=$?
-  rm -f "$out"
+' "$plan" "$plan" > "$tmpout" || rc=$?
+
+if [ "$rc" -ne 0 ]; then
+  rm -f -- "$out"
   exit "$rc"
 fi
+
+if [ ! -s "$tmpout" ]; then
+  echo "task ${n} not found in ${plan} (no heading matching 'Task ${n}')" >&2
+  rm -f -- "$out"
+  exit 3
+fi
+
+commit_tmpout "$out"
+
 echo "wrote ${out}: $(wc -l < "$out" | tr -d ' ') lines"
